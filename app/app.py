@@ -1,7 +1,12 @@
 """Streamlit interface for the FoodLens classification and segmentation models."""
+import hashlib
 import os
+import shutil
 from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Lock
 from time import perf_counter
+from zipfile import ZipFile
 
 import streamlit as st
 from PIL import Image, ImageOps
@@ -15,11 +20,49 @@ MAX_UPLOAD_BYTES = 10 * 1024 * 1024
 LOGGER = get_logger("foodlens")
 
 
+CLASSIFIER_FILE = "1Du_Rt9H4_KnJnQRO5xmQovFEEnReZFgL"
+CLASSIFIER_HASH = "6e918d568506f71c91b42f887624ea8783577d1d755d0e4d0258bdd51b21c421"
+SEGMENTER_FILE = "17spdAa2wLZGArQPy1Qnx5B9dU32_zmdr"
+SEGMENTER_ARCHIVE_HASH = "df39339ce8496969114abc12a910851331614fe1c21f2c4498cd52a609164983"
+SEGMENTER_MEMBER = "segmentation/runs/segformer-b1_ce_384/best.pt"
+DOWNLOAD_LOCK = Lock()
+
+
+def ensure_checkpoint(destination, file_id, digest, member=None):
+    with DOWNLOAD_LOCK:
+        if destination.is_file():
+            return
+        import gdown
+
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=destination.parent) as directory:
+            source = Path(directory) / "artifact"
+            if not gdown.download(id=file_id, output=str(source), quiet=True):
+                raise RuntimeError("Google Drive checkpoint download failed")
+            with source.open("rb") as contents:
+                actual = hashlib.file_digest(contents, "sha256").hexdigest()
+            if actual != digest:
+                raise RuntimeError("Downloaded artifact did not match its expected SHA-256")
+            if member:
+                checkpoint = Path(directory) / "checkpoint"
+                with ZipFile(source) as archive, archive.open(member) as data, checkpoint.open("wb") as output:
+                    shutil.copyfileobj(data, output)
+            else:
+                checkpoint = source
+            os.replace(checkpoint, destination)
+
+
 @st.cache_resource
 def load_models(classifier_dir, segmenter_weights, device):
     from classification.predict import IngredientClassifier
     from segmentation.inference import FoodSegmenter
 
+    if classifier_dir == CLASSIFIER_DIR:
+        ensure_checkpoint(classifier_dir / "best.pt", CLASSIFIER_FILE, CLASSIFIER_HASH)
+    if segmenter_weights == SEGMENTER_WEIGHTS:
+        ensure_checkpoint(
+            segmenter_weights, SEGMENTER_FILE, SEGMENTER_ARCHIVE_HASH, SEGMENTER_MEMBER,
+        )
     return (
         IngredientClassifier(classifier_dir, device=device),
         FoodSegmenter(checkpoint=segmenter_weights, device=device),
@@ -88,17 +131,8 @@ def main():
     classifier_dir = Path(os.environ.get("FOODLENS_CLASSIFIER_DIR", CLASSIFIER_DIR))
     segmenter_weights = Path(os.environ.get("FOODLENS_SEGMENTER_WEIGHTS", SEGMENTER_WEIGHTS))
     device = os.environ.get("FOODLENS_DEVICE", "cpu")
-    missing = [
-        path for path in (classifier_dir / "best.pt", classifier_dir / "metrics.json", segmenter_weights)
-        if not path.is_file()
-    ]
-    if missing:
-        st.error("Model files are missing. See app/README.md for setup.")
-        st.code("\n".join(str(path) for path in missing), language="text")
-        return
-
     try:
-        with st.spinner("Analyzing photo..."):
+        with st.spinner("Analyzing photo… The first run may also download the models."):
             classifier, segmenter = load_models(classifier_dir, segmenter_weights, device)
             classification = classifier.predict(image)
             segmentation = segmenter.predict(image)
