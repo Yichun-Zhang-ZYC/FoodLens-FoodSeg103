@@ -2,6 +2,7 @@
 import hashlib
 import os
 import shutil
+import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock
@@ -13,6 +14,9 @@ from PIL import Image, ImageOps
 from streamlit.logger import get_logger
 
 ROOT = Path(__file__).resolve().parents[1]
+# Streamlit Cloud runs this nested entry point with app/ on the import path.
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 CLASSIFIER_DIR = ROOT / "classification/runs/resnet50_strong_384"
 SEGMENTER_WEIGHTS = ROOT / "segmentation/runs/segformer-b1_ce_384/best.pt"
 MAX_PIXELS = 12_000_000
